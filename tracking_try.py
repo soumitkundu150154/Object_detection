@@ -1,0 +1,98 @@
+import cv2
+import numpy as np
+
+# Load the model
+net = cv2.dnn.readNetFromCaffe("MobileNetSSD_deploy.prototxt", "MobileNetSSD_deploy.caffemodel")
+
+classes = ["background", "aeroplane", "bicycle", "bird", "boat",
+           "bottle", "bus", "car", "cat", "chair", "cow", "diningtable",
+           "dog", "horse", "motorbike", "person", "pottedplant",
+           "sheep", "sofa", "train", "tvmonitor"]
+
+cap = cv2.VideoCapture(0)
+cv2.namedWindow("Object Detection", cv2.WINDOW_NORMAL)
+cv2.resizeWindow("Object Detection", 800, 800)
+
+# Variables for tracking
+tracker = None
+tracking = False
+track_box = None
+frame_copy = None
+click_x = click_y = -1
+
+# Mouse click callback
+def click_event(event, x, y, flags, param):
+    global click_x, click_y
+    if event == cv2.EVENT_LBUTTONDOWN:
+        click_x, click_y = x, y
+
+cv2.setMouseCallback("Object Detection", click_event)
+
+# Create a tracker
+def create_tracker():
+    return cv2.TrackerCSRT_create()
+
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        break
+
+    frame_copy = frame.copy()
+    h, w = frame.shape[:2]
+
+    # If tracking, update the tracker
+    if tracking and tracker:
+        success, box = tracker.update(frame)
+        if success:
+            x, y, w_box, h_box = [int(v) for v in box]
+            cv2.rectangle(frame, (x, y), (x + w_box, y + h_box), (255, 0, 0), 2)
+            cv2.putText(frame, "Locked Target", (x, y - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 0), 2)
+        else:
+            tracking = False
+            tracker = None
+
+    # Perform detection
+    blob = cv2.dnn.blobFromImage(cv2.resize(frame_copy, (300, 300)), 0.007843, (300, 300), 127.5)
+    net.setInput(blob)
+    detections = net.forward()
+
+    boxes = []  # Store detection boxes
+
+    for i in range(detections.shape[2]):
+        confidence = detections[0, 0, i, 2]
+        if confidence > 0.5:
+            idx = int(detections[0, 0, i, 1])
+            label = classes[idx]
+            box = detections[0, 0, i, 3:7] * np.array([w, h, w, h])
+            startX, startY, endX, endY = box.astype("int")
+            boxes.append((startX, startY, endX, endY, label))
+
+            cv2.rectangle(frame, (startX, startY), (endX, endY), (0, 255, 0), 2)
+            cv2.putText(frame, f"{label}: {confidence:.2f}", (startX, startY - 10),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
+
+    # If user clicked somewhere, check if it's inside a detected object
+    if click_x != -1 and click_y != -1:
+        for startX, startY, endX, endY, label in boxes:
+            if startX <= click_x <= endX and startY <= click_y <= endY:
+                bbox = (startX, startY, endX - startX, endY - startY)
+                tracker = create_tracker()
+                tracker.init(frame, bbox)
+                tracking = True
+                print(f"Locked on: {label}")
+                break
+        click_x = click_y = -1  # Reset click position
+
+    # Show video
+    cv2.imshow("Object Detection", frame)
+
+    key = cv2.waitKey(1) & 0xFF
+    if key == ord('q'):
+        break
+    elif key == ord('r'):
+        tracker = None
+        tracking = False
+        print("Tracking reset.")
+
+cap.release()
+cv2.destroyAllWindows()
